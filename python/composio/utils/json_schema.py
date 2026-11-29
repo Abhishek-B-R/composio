@@ -61,6 +61,31 @@ UnresolvedRefReason = t.Literal["missing-target", "malformed-pointer"]
 OnReplace = t.Callable[[str, "UnresolvedRefReason"], None]
 
 
+# What a value is while ``dereference_json_schema`` walks it: a schema, a map
+# from names to schemas (``properties``, ``$defs``, ...), or instance data
+# (``const``, ``default``, ``enum``, ``examples``), which is copied without
+# resolving ``$ref``. Mirrors the TypeScript SDK's ``childModeOf``.
+_WalkMode = t.Literal["schema", "map", "data"]
+_INSTANCE_VALUE_KEYWORDS = frozenset({"const", "default", "enum", "examples"})
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
+)
+
+
+def _child_mode(key: str, parent_mode: _WalkMode) -> _WalkMode:
+    if parent_mode == "data":
+        return "data"
+    # Map entries are schemas whatever their names, so a property named
+    # ``default`` is one.
+    if parent_mode == "map":
+        return "schema"
+    if key in _INSTANCE_VALUE_KEYWORDS:
+        return "data"
+    if key in _SCHEMA_MAP_KEYWORDS or key == "dependencies":
+        return "map"
+    return "schema"
+
+
 def _cycle_break_sentinel() -> t.Dict[str, t.Any]:
     """A fresh permissive object used to break cycles / stand in for danglers."""
     return {"type": "object", "additionalProperties": True}
@@ -142,7 +167,9 @@ def dereference_json_schema(
     or local-file disclosure). Cycles — both ``$ref`` cycles and JS-object-style
     identity cycles — are broken with a permissive ``{"type": "object",
     "additionalProperties": True}`` sentinel. ``$defs``/``definitions`` are
-    stripped from the returned root once everything is inlined.
+    stripped from the returned root once everything is inlined. Values under
+    ``const``, ``default``, ``enum`` and ``examples`` are instance data and are
+    copied without resolving any ``$ref`` in them.
 
     :param on_unresolved: see :data:`UnresolvedRefStrategy`.
     :param on_replace: invoked once per replaced node in ``"sentinel"`` mode,
@@ -171,6 +198,7 @@ def dereference_json_schema(
         visited_refs: t.FrozenSet[str],
         chain_depth: int,
         node_depth: int,
+        mode: _WalkMode = "schema",
     ) -> t.Any:
         nonlocal visited
         if node_depth >= MAX_NODE_DEPTH:
@@ -190,9 +218,10 @@ def dereference_json_schema(
             visiting.add(node_id)
             try:
                 cloned_list: t.List[t.Any] = []
+                item_mode: _WalkMode = "data" if mode == "data" else "schema"
                 for item in node:
                     cloned_list.append(
-                        walk(item, visited_refs, chain_depth, node_depth + 1)
+                        walk(item, visited_refs, chain_depth, node_depth + 1, item_mode)
                     )
                 return cloned_list
             finally:
@@ -207,7 +236,9 @@ def dereference_json_schema(
         visiting.add(node_id)
         try:
             ref = node.get("$ref")
-            ref = ref if isinstance(ref, str) else None
+            # Instance data is copied as is: a ``$ref`` key there is not a
+            # reference.
+            ref = ref if isinstance(ref, str) and mode != "data" else None
 
             # External refs and non-``$ref`` nodes both pass through the same
             # reflective clone path.
@@ -216,7 +247,13 @@ def dereference_json_schema(
                     logger.warning("Leaving external $ref untouched: %s", ref)
                 cloned: t.Dict[str, t.Any] = {}
                 for key, value in node.items():
-                    cloned[key] = walk(value, visited_refs, chain_depth, node_depth + 1)
+                    cloned[key] = walk(
+                        value,
+                        visited_refs,
+                        chain_depth,
+                        node_depth + 1,
+                        _child_mode(key, mode),
+                    )
                 return cloned
 
             if chain_depth >= MAX_REF_CHAIN_DEPTH:
@@ -252,7 +289,13 @@ def dereference_json_schema(
                 return resolved
             merged = dict(resolved)
             for key, value in siblings.items():
-                merged[key] = walk(value, visited_refs, chain_depth, node_depth + 1)
+                merged[key] = walk(
+                    value,
+                    visited_refs,
+                    chain_depth,
+                    node_depth + 1,
+                    _child_mode(key, "schema"),
+                )
             return merged
         finally:
             visiting.discard(node_id)

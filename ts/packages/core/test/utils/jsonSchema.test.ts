@@ -26,6 +26,40 @@ const containsRef = (value: unknown): boolean => {
 };
 
 describe('dereferenceJsonSchema', () => {
+  it('copies $ref-shaped instance data without resolving it', () => {
+    const schema = {
+      type: 'object',
+      $defs: { Id: { type: 'string' } },
+      properties: {
+        filter: {
+          type: 'object',
+          const: { $ref: '#/$defs/Id' },
+          default: { $ref: '#/$defs/Id' },
+          enum: [{ $ref: '#/$defs/Missing' }],
+          examples: [{ nested: { $ref: '#/$defs/Missing' } }],
+        },
+      },
+    };
+
+    const out = dereferenceJsonSchema(schema) as typeof schema;
+
+    expect(out.properties.filter).toEqual(schema.properties.filter);
+    expect(out.properties.filter.default).not.toBe(schema.properties.filter.default);
+  });
+
+  it('still resolves a property whose name is an instance-value keyword', () => {
+    const out = dereferenceJsonSchema({
+      type: 'object',
+      $defs: { Id: { type: 'string' } },
+      properties: { default: { $ref: '#/$defs/Id' }, enum: { $ref: '#/$defs/Id' } },
+    });
+
+    expect(out).toEqual({
+      type: 'object',
+      properties: { default: { type: 'string' }, enum: { type: 'string' } },
+    });
+  });
+
   it('inlines a single internal $ref under $defs', () => {
     const out = dereferenceJsonSchema({
       type: 'object',

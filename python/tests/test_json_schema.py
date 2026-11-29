@@ -285,6 +285,46 @@ class TestDereferenceJsonSchema:
         )
         assert out["properties"]["v"]["type"] == "string"
 
+    def test_copies_ref_shaped_instance_data_without_resolving_it(self):
+        schema = {
+            "type": "object",
+            "$defs": {"Id": {"type": "string"}},
+            "properties": {
+                "filter": {
+                    "type": "object",
+                    "const": {"$ref": "#/$defs/Id"},
+                    "default": {"$ref": "#/$defs/Id"},
+                    "enum": [{"$ref": "#/$defs/Missing"}],
+                    "examples": [{"nested": {"$ref": "#/$defs/Missing"}}],
+                },
+            },
+        }
+        out = dereference_json_schema(schema)
+        assert out["properties"]["filter"] == schema["properties"]["filter"]
+        assert (
+            out["properties"]["filter"]["default"]
+            is not schema["properties"]["filter"]["default"]
+        )
+
+    def test_resolves_property_named_like_an_instance_value_keyword(self):
+        out = dereference_json_schema(
+            {
+                "type": "object",
+                "$defs": {"Id": {"type": "string"}},
+                "properties": {
+                    "default": {"$ref": "#/$defs/Id"},
+                    "enum": {"$ref": "#/$defs/Id"},
+                },
+            }
+        )
+        assert out == {
+            "type": "object",
+            "properties": {
+                "default": {"type": "string"},
+                "enum": {"type": "string"},
+            },
+        }
+
     def test_passthrough_for_non_dict_input(self):
         assert dereference_json_schema("not-a-schema") == "not-a-schema"
         assert dereference_json_schema(None) is None

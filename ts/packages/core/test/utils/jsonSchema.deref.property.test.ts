@@ -348,24 +348,10 @@ describe('dereferenceJsonSchema — throw-mode properties', () => {
 });
 
 describe('dereferenceJsonSchema — instance-value keywords', () => {
-  // KNOWN BROKEN — ratchets, do not delete.
-  //
   // `const`, `default`, `enum` and `examples` hold *instance data*, not
   // subschemas, so a `{"$ref": ...}` inside one is an ordinary object that
-  // happens to have a `$ref` key — not a reference to resolve.
-  //
-  // `dereferenceJsonSchema` walks containers with no keyword check, so a tool
-  // whose schema carries `default: {"$ref": ...}` has that *value* rewritten
-  // into the unresolved sentinel. `INSTANCE_VALUE_KEYWORDS` exists
-  // (`jsonSchema.ts:36`) and is honored by `deduplicateJsonSchemaRequiredArrays`
-  // and `toStrictJsonSchema`, but not by the dereferencer. The Python port has
-  // the identical gap (`python/tests/test_json_schema_properties.py`).
-  //
-  // `it.fails` means these pass the suite while the bug exists; once the
-  // dereferencer stops walking instance-value keywords they start failing with
-  // "expected to fail but passed", forcing the marker's removal. A fix cannot
-  // land silently.
-  it.fails('does not rewrite $ref-shaped data', () => {
+  // happens to have a `$ref` key, not a reference to resolve.
+  it('does not rewrite $ref-shaped data', () => {
     forEachDoc(doc => {
       const out = dereferenceJsonSchema(doc.schema, { onUnresolved: 'sentinel' });
       for (const value of instanceValues(out)) {
@@ -374,7 +360,7 @@ describe('dereferenceJsonSchema — instance-value keywords', () => {
     }, true);
   });
 
-  it.fails('does not raise on $ref-shaped data', () => {
+  it('does not raise on $ref-shaped data', () => {
     forEachDoc(doc => {
       // Every pointer under the definitions block resolves; the only
       // unresolvable strings live in `default`/`enum`, which are data.

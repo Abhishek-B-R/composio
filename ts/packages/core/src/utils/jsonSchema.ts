@@ -164,12 +164,30 @@ const throwResolutionError = (
 };
 
 /**
+ * What a value is while `dereferenceJsonSchema` walks it: a schema, a map from
+ * names to schemas (`properties`, `$defs`, ...), or instance data (`const`,
+ * `default`, `enum`, `examples`), which is copied without resolving `$ref`.
+ */
+type DerefWalkMode = 'schema' | 'map' | 'data';
+
+const childModeOf = (key: string, parentMode: DerefWalkMode): DerefWalkMode => {
+  if (parentMode === 'data') return 'data';
+  // Map entries are schemas whatever their names, so a property named `default` is one.
+  if (parentMode === 'map') return 'schema';
+  if (INSTANCE_VALUE_KEYWORDS.has(key)) return 'data';
+  if (SCHEMA_MAP_KEYWORDS.has(key) || key === 'dependencies') return 'map';
+  return 'schema';
+};
+
+/**
  * Inlines internal JSON Schema `$ref` pointers (`#/$defs/...` and legacy
  * `#/definitions/...`) so the returned schema can be safely handed to
  * consumers that don't tolerate unresolved references (e.g. AJV in
  * `@mastra/schema-compat`). External (`http://`, `https://`, …) refs are
  * left untouched. Cycles are broken with `{ type: 'object',
- * additionalProperties: true }`. The input is never mutated.
+ * additionalProperties: true }`. Values under `const`, `default`, `enum` and
+ * `examples` are instance data and are copied without resolving any `$ref` in
+ * them. The input is never mutated.
  *
  * By default, unresolved internal refs throw `JsonSchemaRefResolutionError`.
  * Pass `{ onUnresolved: 'sentinel' }` to replace the offending node with the
@@ -201,12 +219,13 @@ export function dereferenceJsonSchema<T = unknown>(
     obj: Record<string, unknown>,
     visitedRefs: ReadonlySet<string>,
     chainDepth: number,
-    nodeDepth: number
+    nodeDepth: number,
+    mode: DerefWalkMode
   ): Record<string, unknown> =>
     Object.fromEntries(
       Object.entries(obj)
         .filter(([k]) => !POLLUTING_KEYS.has(k))
-        .map(([k, v]) => [k, walk(v, visitedRefs, chainDepth, nodeDepth + 1)])
+        .map(([k, v]) => [k, walk(v, visitedRefs, chainDepth, nodeDepth + 1, childModeOf(k, mode))])
     );
 
   // `function` (not `const`) so `cloneChildren` above can call it via hoisting.
@@ -214,7 +233,8 @@ export function dereferenceJsonSchema<T = unknown>(
     node: unknown,
     visitedRefs: ReadonlySet<string>,
     chainDepth: number,
-    nodeDepth: number
+    nodeDepth: number,
+    mode: DerefWalkMode = 'schema'
   ): unknown {
     if (nodeDepth >= MAX_NODE_DEPTH) {
       throw new JsonSchemaRefResolutionError(
@@ -232,7 +252,8 @@ export function dereferenceJsonSchema<T = unknown>(
       if (visiting.has(node)) return { ...CYCLE_BREAK_SENTINEL };
       visiting.add(node);
       try {
-        return node.map(item => walk(item, visitedRefs, chainDepth, nodeDepth + 1));
+        const itemMode = mode === 'data' ? 'data' : 'schema';
+        return node.map(item => walk(item, visitedRefs, chainDepth, nodeDepth + 1, itemMode));
       } finally {
         visiting.delete(node);
       }
@@ -241,6 +262,8 @@ export function dereferenceJsonSchema<T = unknown>(
     if (visiting.has(node)) return { ...CYCLE_BREAK_SENTINEL };
     visiting.add(node);
     try {
+      // Instance data is copied as is: a `$ref` key there is not a reference.
+      if (mode === 'data') return cloneChildren(node, visitedRefs, chainDepth, nodeDepth, mode);
       const ref = typeof node.$ref === 'string' ? node.$ref : null;
       // External refs and non-$ref nodes both pass through the same clone path.
       if (ref === null || !ref.startsWith('#')) {
@@ -249,7 +272,7 @@ export function dereferenceJsonSchema<T = unknown>(
           // resolver may fetch this and trigger SSRF or local-file disclosure.
           logger.warn(`Leaving external $ref untouched: ${ref}`);
         }
-        return cloneChildren(node, visitedRefs, chainDepth, nodeDepth);
+        return cloneChildren(node, visitedRefs, chainDepth, nodeDepth, mode);
       }
 
       if (chainDepth >= MAX_REF_CHAIN_DEPTH) {
@@ -287,7 +310,10 @@ export function dereferenceJsonSchema<T = unknown>(
       if (Object.keys(siblings).length === 0 || !isPlainObject(resolved)) {
         return resolved;
       }
-      return { ...resolved, ...cloneChildren(siblings, visitedRefs, chainDepth, nodeDepth) };
+      return {
+        ...resolved,
+        ...cloneChildren(siblings, visitedRefs, chainDepth, nodeDepth, 'schema'),
+      };
     } finally {
       visiting.delete(node);
     }
